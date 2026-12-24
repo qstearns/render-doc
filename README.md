@@ -41,14 +41,15 @@ instead, which bypasses the viewer entirely.
 
 ## Install
 
-Through mise's go backend, in a project or in `~/.config/mise/config.toml`:
+Through mise's github backend, in a project or in `~/.config/mise/config.toml`:
 
 ```toml
 [tools]
-"go:github.com/qstearns/render-doc" = "latest"
+"github:qstearns/render-doc" = "latest"
 ```
 
-Or `go install github.com/qstearns/render-doc@latest`.
+Each `v*` tag publishes a release with binaries for Linux and macOS (amd64 and
+arm64). Or build from source with `go install github.com/qstearns/render-doc@latest`.
 
 For local development, `mise run install` builds the working tree into
 `~/.local/bin`; that copy shadows a mise-managed one if `~/.local/bin` comes

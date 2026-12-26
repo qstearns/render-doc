@@ -6,6 +6,7 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/x/ansi/kitty"
 	"github.com/rivo/uniseg"
 )
 
@@ -85,10 +86,27 @@ func (s selection) text(lines []string) string {
 		}
 		plain := ansi.Strip(lines[line])
 		if from, to, ok := s.span(line, ansi.StringWidth(plain)); ok {
-			b.WriteString(strings.TrimRight(ansi.Cut(plain, from, to), " "))
+			b.WriteString(strings.TrimRight(dropImages(ansi.Cut(plain, from, to)), " "))
 		}
 	}
 	return b.String()
+}
+
+// dropImages removes image placeholders, along with the combining marks that
+// number their rows, so copying across an image doesn't pick up stray
+// private-use characters.
+func dropImages(s string) string {
+	if !strings.ContainsRune(s, kitty.Placeholder) {
+		return s
+	}
+	inImage := false
+	return strings.Map(func(r rune) rune {
+		inImage = r == kitty.Placeholder || inImage && unicode.Is(unicode.Mn, r)
+		if inImage {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 // highlight inverts the selected cells of rows in place. rows are the
@@ -100,7 +118,9 @@ func (s selection) highlight(rows []string, yOffset, xOffset, width int) {
 	}
 	for i, row := range rows {
 		from, to, ok := s.span(yOffset+i, xOffset+width)
-		if !ok {
+		// Restyling an image's cells would lose the color that says which image
+		// they show, so those rows go without a highlight.
+		if !ok || strings.ContainsRune(row, kitty.Placeholder) {
 			continue
 		}
 		from, to = max(from-xOffset, 0), min(to-xOffset, width)

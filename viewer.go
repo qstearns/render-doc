@@ -8,6 +8,7 @@ import (
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/glamour/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -15,12 +16,18 @@ import (
 // of the same gesture.
 const multiClickInterval = 400 * time.Millisecond
 
+// firstFrameDelay is comfortably more than the first frame takes to draw.
+const firstFrameDelay = 100 * time.Millisecond
+
+type firstFrameMsg struct{}
+
 type viewerModel struct {
 	markdown    string
 	style       glamour.TermRendererOption
 	fixedWidth  int
 	renderWidth int
 	lines       []string // the rendered document, one line per element
+	graphics    []string // sequences loading the images that lines refers to
 	viewport    viewport.Model
 	selection   selection
 	lastClick   cell
@@ -47,18 +54,43 @@ func viewMarkdown(markdown string, style glamour.TermRendererOption, fixedWidth 
 	if err != nil {
 		return err
 	}
-	if _, err := tea.NewProgram(m).Run(); err != nil {
+	var opts []tea.ProgramOption
+	if len(m.graphics) > 0 {
+		// Image placeholders carry an ID in their color, which wouldn't survive
+		// being downsampled. Terminals that draw them all have true color, even
+		// if COLORTERM got lost along the way, as it does over ssh.
+		opts = append(opts, tea.WithColorProfile(colorprofile.TrueColor))
+	}
+	if _, err := tea.NewProgram(m, opts...).Run(); err != nil {
 		return err
 	}
 	return m.err
 }
 
+// Init holds the images back until the first frame has switched to the
+// alternate screen: terminals store images per screen, so any sent earlier
+// would belong to the one the viewer just covered up. Bubble Tea doesn't say
+// when that frame is out, but it draws one every 1/60s.
 func (m *viewerModel) Init() tea.Cmd {
-	return nil
+	if len(m.graphics) == 0 {
+		return nil
+	}
+	return tea.Tick(firstFrameDelay, func(time.Time) tea.Msg { return firstFrameMsg{} })
+}
+
+// loadImages sends the document's images to the terminal, which draws them
+// wherever their placeholders show up in the text.
+func (m *viewerModel) loadImages() tea.Cmd {
+	if len(m.graphics) == 0 {
+		return nil
+	}
+	return tea.Raw(strings.Join(m.graphics, ""))
 }
 
 func (m *viewerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case firstFrameMsg:
+		return m, m.loadImages()
 	case tea.KeyPressMsg:
 		switch msg.String() {
 		case "q", "ctrl+c":
@@ -84,11 +116,16 @@ func (m *viewerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseReleaseMsg:
 		return m, m.mouseUp(msg.Mouse())
 	case tea.WindowSizeMsg:
+		rendered := m.renderWidth
 		if err := m.resize(msg.Width, msg.Height); err != nil {
 			m.err = err
 			return m, tea.Quit
 		}
-		return m, nil
+		if m.renderWidth == rendered {
+			return m, nil
+		}
+		// Images are sized to the width they were rendered for.
+		return m, m.loadImages()
 	}
 
 	var cmd tea.Cmd
@@ -257,12 +294,13 @@ func (m *viewerModel) rerender(terminalWidth int) error {
 		return nil
 	}
 
-	out, err := renderMarkdown(m.markdown, m.style, width)
+	out, graphics, err := renderMarkdown(m.markdown, m.style, width)
 	if err != nil {
 		return err
 	}
 	m.viewport.SetContent(out)
 	m.lines = strings.Split(out, "\n")
+	m.graphics = graphics
 	// Reflowed text moves out from under the selection's coordinates.
 	m.selection = selection{}
 	m.renderWidth = width

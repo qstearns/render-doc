@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"charm.land/glamour/v2"
+	glamansi "charm.land/glamour/v2/ansi"
 	"charm.land/glamour/v2/styles"
 	"charm.land/lipgloss/v2"
 	"github.com/AlexanderGrooff/mermaid-ascii/pkg/diagram"
@@ -38,11 +39,13 @@ func main() {
 func run(args []string) error {
 	fs := flag.NewFlagSet("render-doc", flag.ContinueOnError)
 	var (
-		width   int
-		style   string
-		ascii   bool
-		noPager bool
-		raw     bool
+		width    int
+		style    string
+		ascii    bool
+		noPager  bool
+		raw      bool
+		noLinks  bool
+		noImages bool
 	)
 	fs.IntVar(&width, "w", 0, "word-wrap `width` (default: the terminal's width)")
 	fs.IntVar(&width, "width", 0, "alias for -w")
@@ -51,6 +54,8 @@ func run(args []string) error {
 	fs.BoolVar(&ascii, "ascii", false, "draw diagrams with plain ASCII instead of box-drawing characters")
 	fs.BoolVar(&noPager, "no-pager", false, "write to stdout instead of opening the interactive viewer")
 	fs.BoolVar(&raw, "raw", false, "leave mermaid fences as source")
+	fs.BoolVar(&noLinks, "no-links", false, "show link URLs instead of hiding them behind clickable text")
+	fs.BoolVar(&noImages, "no-images", false, "show images as links instead of drawing them")
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(), "usage: render-doc [flags] <file.md | ->")
 		fmt.Fprintln(fs.Output())
@@ -79,12 +84,21 @@ func run(args []string) error {
 	}
 
 	isTTY := term.IsTerminal(int(os.Stdout.Fd()))
+	viewer := isTTY && !noPager
 	resolvedStyle := resolveStyle(style, isTTY)
-	if isTTY && !noPager {
+	if isTTY {
+		images := glamansi.ImageProtocolNone
+		if !noImages && mayHaveImages(md) {
+			images = imageProtocol(viewer)
+		}
+		resolvedStyle = glamour.WithOptions(resolvedStyle,
+			terminalOptions(fs.Arg(0), !noLinks && supportsLinks(), images))
+	}
+	if viewer {
 		return viewMarkdown(md, resolvedStyle, width)
 	}
 
-	out, err := renderMarkdown(md, resolvedStyle, resolveWidth(width, isTTY))
+	out, _, err := renderMarkdown(md, resolvedStyle, resolveWidth(width, isTTY))
 	if err != nil {
 		return err
 	}
@@ -153,12 +167,16 @@ func resolveWidth(flag int, isTTY bool) int {
 	return fallbackWidth
 }
 
-func renderMarkdown(md string, style glamour.TermRendererOption, width int) (string, error) {
+// renderMarkdown also returns the sequences that load the document's images
+// into the terminal, which only the viewer's image protocol keeps separate
+// from the text.
+func renderMarkdown(md string, style glamour.TermRendererOption, width int) (string, []string, error) {
 	r, err := glamour.NewTermRenderer(style, glamour.WithWordWrap(width))
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return r.Render(md)
+	out, err := r.Render(md)
+	return out, r.GraphicsCommands(), err
 }
 
 // fence is one line that opens or closes a fenced code block.
